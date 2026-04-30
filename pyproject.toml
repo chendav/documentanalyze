@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiinvestment-m1"
+version = "0.1.0"
+description = "M1 data and storage foundation for an AI investment research system"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "beautifulsoup4>=4.12,<5",
+  "duckdb>=1.1,<2",
+  "fastapi>=0.115,<1",
+  "openai>=1.40,<2",
+  "pydantic>=2.8,<3",
+  "pypdf>=4.3,<5",
+  "python-dotenv>=1.0,<2",
+  "streamlit>=1.39,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3,<9",
+  "reportlab>=4.2,<5",
+]
+mongo = [
+  "pymongo>=4.8,<5",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools]
+package-dir = {"" = "."}
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
