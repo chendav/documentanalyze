@@ -226,6 +226,7 @@ class CandidateExtractor:
         table_payload: dict[str, object] | None = None,
         normalized_table: dict[str, object] | None = None,
         structure_hints: dict[str, object] | None = None,
+        block_context: dict[str, object] | None = None,
     ) -> TableExtractionOutcome:
         pattern_effects: set[str] = set()
         candidates = self.process_table_block_with_hints(
@@ -235,6 +236,7 @@ class CandidateExtractor:
             normalized_table=normalized_table,
             structure_hints=structure_hints,
             pattern_effects=pattern_effects,
+            block_context=block_context,
         )
         return TableExtractionOutcome(
             candidates=candidates,
@@ -263,6 +265,7 @@ class CandidateExtractor:
         normalized_table: dict[str, object] | None = None,
         structure_hints: dict[str, object] | None = None,
         pattern_effects: set[str] | None = None,
+        block_context: dict[str, object] | None = None,
     ) -> list[FinancialFactCandidate]:
         data = table_payload or load_json(block.raw_content)
         if not data:
@@ -424,6 +427,9 @@ class CandidateExtractor:
                         ),
                         extraction_method="rule_with_memory" if metric_resolution.status == "memory_resolved" else "table_rule",
                         reason="Extracted from structured table block.",
+                        node_id=str(block_context.get("node_id")) if block_context and block_context.get("node_id") else None,
+                        section_path_json=str(block_context.get("section_path_json")) if block_context and block_context.get("section_path_json") else None,
+                        retrieval_path_json=str(block_context.get("retrieval_path_json")) if block_context and block_context.get("retrieval_path_json") else None,
                         input_context_hash=self.memory_context_hash,
                         confidence=0.9 if metric_resolution.status == "memory_resolved" else 0.82,
                         extractor_version=self.extractor_version,
@@ -431,7 +437,13 @@ class CandidateExtractor:
                 )
         return candidates
 
-    def process_text_block(self, block: Block, document_context: dict[str, str | None]) -> tuple[list[FinancialFactCandidate], list[EventCandidate]]:
+    def process_text_block(
+        self,
+        block: Block,
+        document_context: dict[str, str | None],
+        *,
+        block_context: dict[str, object] | None = None,
+    ) -> tuple[list[FinancialFactCandidate], list[EventCandidate]]:
         financial_candidates: list[FinancialFactCandidate] = []
         event_candidates: list[EventCandidate] = []
         entity_hint = document_context.get("entity_hint")
@@ -471,6 +483,9 @@ class CandidateExtractor:
                     source_text=block.raw_content,
                     extraction_method="rule_with_memory" if metric_resolution.status == "memory_resolved" else "text_rule",
                     reason="Extracted from paragraph money pattern.",
+                    node_id=str(block_context.get("node_id")) if block_context and block_context.get("node_id") else None,
+                    section_path_json=str(block_context.get("section_path_json")) if block_context and block_context.get("section_path_json") else None,
+                    retrieval_path_json=str(block_context.get("retrieval_path_json")) if block_context and block_context.get("retrieval_path_json") else None,
                     input_context_hash=self.memory_context_hash,
                     confidence=0.82 if metric_resolution.status == "memory_resolved" else 0.7,
                     extractor_version=self.extractor_version,
@@ -506,6 +521,9 @@ class CandidateExtractor:
                         source_text=block.raw_content,
                         extraction_method="text_rule",
                         reason="Extracted from paragraph event pattern.",
+                        node_id=str(block_context.get("node_id")) if block_context and block_context.get("node_id") else None,
+                        section_path_json=str(block_context.get("section_path_json")) if block_context and block_context.get("section_path_json") else None,
+                        retrieval_path_json=str(block_context.get("retrieval_path_json")) if block_context and block_context.get("retrieval_path_json") else None,
                         input_context_hash=self.memory_context_hash,
                         confidence=0.66,
                         extractor_version=self.extractor_version,

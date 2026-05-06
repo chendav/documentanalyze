@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from src.chunking import TextChunker
 from src.config import Settings, load_settings
+from src.document import DocumentTreeBuilder, NodeSelector
 from src.embeddings import EmbeddingService
 from src.extraction import CandidateExtractor, LLMCandidateExtractor
 from src.ingestion import IngestionService
@@ -49,6 +50,8 @@ class Runtime:
     memory_retriever: MemoryRetriever
     memory_generator: MemoryGenerator
     review_service: ReviewService
+    document_tree_builder: DocumentTreeBuilder
+    node_selector: NodeSelector
 
 
 @dataclass(slots=True)
@@ -105,6 +108,8 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             finalizer=finalizer,
             memory_generator=memory_generator,
         ),
+        document_tree_builder=DocumentTreeBuilder(),
+        node_selector=NodeSelector(),
     )
     return runtime
 
@@ -150,6 +155,23 @@ def run_pipeline(path: str, publish_time: str | None = None, source_type: str | 
     }
     allowed_metric_codes = sorted({row["metric_code"] for row in runtime.stage_repo.list_metric_registry() if row.get("status") == "active"})
     runtime.stage_repo.insert_blocks(blocks)
+    tree_result = runtime.document_tree_builder.build(document, blocks)
+    runtime.stage_repo.replace_document_nodes(document.doc_id, tree_result.nodes)
+    runtime.stage_repo.replace_document_references(document.doc_id, tree_result.references)
+    financial_selected = runtime.node_selector.select(
+        doc_tree=tree_result.nodes,
+        blocks=blocks,
+        extraction_task="financial_facts",
+        memory_context=memory_context.model_dump(),
+    )
+    event_selected = runtime.node_selector.select(
+        doc_tree=tree_result.nodes,
+        blocks=blocks,
+        extraction_task="events",
+        memory_context=memory_context.model_dump(),
+    )
+    financial_block_context = runtime.node_selector.blocks_for_selection(financial_selected, blocks)
+    event_block_context = runtime.node_selector.blocks_for_selection(event_selected, blocks)
 
     all_chunks = []
     all_embeddings = []
@@ -177,22 +199,34 @@ def run_pipeline(path: str, publish_time: str | None = None, source_type: str | 
                         limit=len(observation.suggestions),
                         source_doc_id=block.doc_id,
                     )
+                block_context = _candidate_block_context(financial_block_context.get(block.block_id))
                 table_outcome = runtime.extractor.extract_table_block_with_hints(
                     block,
                     document_context,
                     table_payload=table_payload,
                     normalized_table=normalized_table,
                     structure_hints=observation.hints,
+                    block_context=block_context,
                 )
                 fact_candidates.extend(table_outcome.candidates)
-                llm_facts, llm_events = runtime.llm_extractor.extract_block(
-                    doc_metadata=doc_metadata,
-                    block=block,
-                    memory_context=memory_context.model_dump(),
-                    allowed_metric_codes=allowed_metric_codes,
-                )
-                fact_candidates.extend(llm_facts)
-                event_candidates.extend(llm_events)
+                if block.block_id in financial_block_context:
+                    llm_facts, _ = runtime.llm_extractor.extract_block(
+                        doc_metadata=doc_metadata,
+                        block=block,
+                        memory_context=memory_context.model_dump(),
+                        allowed_metric_codes=allowed_metric_codes,
+                        block_context=_candidate_block_context(financial_block_context[block.block_id]),
+                    )
+                    fact_candidates.extend(llm_facts)
+                if block.block_id in event_block_context:
+                    _, llm_events = runtime.llm_extractor.extract_block(
+                        doc_metadata=doc_metadata,
+                        block=block,
+                        memory_context=memory_context.model_dump(),
+                        allowed_metric_codes=allowed_metric_codes,
+                        block_context=_candidate_block_context(event_block_context[block.block_id]),
+                    )
+                    event_candidates.extend(llm_events)
                 if pattern_usage_run is not None:
                     usage_summary = runtime.structure_pattern_service.log_pattern_usage(
                         run_id=pattern_usage_run.run_id,
@@ -209,17 +243,31 @@ def run_pipeline(path: str, publish_time: str | None = None, source_type: str | 
                 continue
             if block.block_type != "paragraph":
                 continue
-            text_facts, text_events = runtime.extractor.process_text_block(block, document_context)
+            text_facts, text_events = runtime.extractor.process_text_block(
+                block,
+                document_context,
+                block_context=_candidate_block_context(financial_block_context.get(block.block_id) or event_block_context.get(block.block_id)),
+            )
             fact_candidates.extend(text_facts)
             event_candidates.extend(text_events)
-            llm_facts, llm_events = runtime.llm_extractor.extract_block(
-                doc_metadata=doc_metadata,
-                block=block,
-                memory_context=memory_context.model_dump(),
-                allowed_metric_codes=allowed_metric_codes,
-            )
-            fact_candidates.extend(llm_facts)
-            event_candidates.extend(llm_events)
+            if block.block_id in financial_block_context:
+                llm_facts, _ = runtime.llm_extractor.extract_block(
+                    doc_metadata=doc_metadata,
+                    block=block,
+                    memory_context=memory_context.model_dump(),
+                    allowed_metric_codes=allowed_metric_codes,
+                    block_context=_candidate_block_context(financial_block_context[block.block_id]),
+                )
+                fact_candidates.extend(llm_facts)
+            if block.block_id in event_block_context:
+                _, llm_events = runtime.llm_extractor.extract_block(
+                    doc_metadata=doc_metadata,
+                    block=block,
+                    memory_context=memory_context.model_dump(),
+                    allowed_metric_codes=allowed_metric_codes,
+                    block_context=_candidate_block_context(event_block_context[block.block_id]),
+                )
+                event_candidates.extend(llm_events)
             chunks = runtime.chunker.chunk_block(block)
             all_chunks.extend(chunks)
     finally:
@@ -343,7 +391,12 @@ def persist_final(
             source_doc_id=candidate.source_doc_id,
             source_block_id=candidate.source_block_id,
             source_chunk_id=candidate.source_chunk_id,
+            source_page=candidate.source_page,
+            source_text=candidate.source_text,
+            node_id=candidate.node_id,
+            retrieval_path_json=candidate.retrieval_path_json,
             ingestion_time=utc_now_iso(),
+            created_at=utc_now_iso(),
             version=candidate.version,
         )
         for record, candidate in zip(financial_facts, fact_candidates, strict=False)
@@ -357,10 +410,25 @@ def persist_final(
             source_doc_id=candidate.source_doc_id,
             source_block_id=candidate.source_block_id,
             source_chunk_id=candidate.source_chunk_id,
+            source_page=candidate.source_page,
+            source_text=candidate.source_text,
+            node_id=candidate.node_id,
+            retrieval_path_json=candidate.retrieval_path_json,
             ingestion_time=utc_now_iso(),
+            created_at=utc_now_iso(),
             version=candidate.version,
         )
         for record, candidate in zip(events, event_candidates, strict=False)
     )
     runtime.final_repo.insert_lineage(lineage)
     return financial_facts, events, lineage
+
+
+def _candidate_block_context(selection: dict[str, object] | None) -> dict[str, object] | None:
+    if not selection:
+        return None
+    return {
+        "node_id": selection.get("node_id"),
+        "section_path_json": dump_json(selection.get("section_path") or []),
+        "retrieval_path_json": dump_json(selection),
+    }

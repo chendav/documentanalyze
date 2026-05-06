@@ -13,6 +13,8 @@ from src.models import (
     Chunk,
     CorrectionRule,
     Document,
+    DocumentNode,
+    DocumentReference,
     EmbeddingRecord,
     EntityRegistrySuggestion,
     EventCandidate,
@@ -83,6 +85,38 @@ class SQLiteStageRepository:
                     version INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS document_nodes (
+                    node_id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    parent_node_id TEXT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NULL,
+                    section_path_json TEXT NOT NULL,
+                    start_block_id TEXT NOT NULL,
+                    end_block_id TEXT NOT NULL,
+                    start_block_index INTEGER NOT NULL,
+                    end_block_index INTEGER NOT NULL,
+                    start_page INTEGER NULL,
+                    end_page INTEGER NULL,
+                    node_type TEXT NOT NULL,
+                    selection_reason TEXT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS document_references (
+                    reference_id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    source_node_id TEXT NULL,
+                    target_node_id TEXT NULL,
+                    source_block_id TEXT NOT NULL,
+                    reference_text TEXT NOT NULL,
+                    reference_type TEXT NOT NULL,
+                    target_hint TEXT NULL,
+                    confidence REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS embedding_records (
                     embedding_id TEXT PRIMARY KEY,
                     chunk_id TEXT NOT NULL,
@@ -117,6 +151,9 @@ class SQLiteStageRepository:
                     source_table_cell_json TEXT NULL,
                     extraction_method TEXT NULL,
                     reason TEXT NULL,
+                    node_id TEXT NULL,
+                    section_path_json TEXT NULL,
+                    retrieval_path_json TEXT NULL,
                     prompt_version TEXT NULL,
                     llm_model TEXT NULL,
                     llm_response_json TEXT NULL,
@@ -147,6 +184,9 @@ class SQLiteStageRepository:
                     source_table_cell_json TEXT NULL,
                     extraction_method TEXT NULL,
                     reason TEXT NULL,
+                    node_id TEXT NULL,
+                    section_path_json TEXT NULL,
+                    retrieval_path_json TEXT NULL,
                     prompt_version TEXT NULL,
                     llm_model TEXT NULL,
                     llm_response_json TEXT NULL,
@@ -428,6 +468,9 @@ class SQLiteStageRepository:
                 "source_table_cell_json": "TEXT NULL",
                 "extraction_method": "TEXT NULL",
                 "reason": "TEXT NULL",
+                "node_id": "TEXT NULL",
+                "section_path_json": "TEXT NULL",
+                "retrieval_path_json": "TEXT NULL",
                 "prompt_version": "TEXT NULL",
                 "llm_model": "TEXT NULL",
                 "llm_response_json": "TEXT NULL",
@@ -592,6 +635,91 @@ class SQLiteStageRepository:
     def list_chunks(self, doc_id: str) -> list[Chunk]:
         return [Chunk(**row) for row in self._fetch_all("SELECT * FROM chunks WHERE doc_id = ? ORDER BY block_id, chunk_index", (doc_id,))]
 
+    def replace_document_nodes(self, doc_id: str, nodes: Sequence[DocumentNode]) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM document_nodes WHERE doc_id = ?", (doc_id,))
+            if nodes:
+                conn.executemany(
+                    """
+                    INSERT INTO document_nodes (
+                        node_id, doc_id, parent_node_id, title, summary, section_path_json,
+                        start_block_id, end_block_id, start_block_index, end_block_index,
+                        start_page, end_page, node_type, selection_reason, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            node.node_id,
+                            node.doc_id,
+                            node.parent_node_id,
+                            node.title,
+                            node.summary,
+                            node.section_path_json,
+                            node.start_block_id,
+                            node.end_block_id,
+                            node.start_block_index,
+                            node.end_block_index,
+                            node.start_page,
+                            node.end_page,
+                            node.node_type,
+                            node.selection_reason,
+                            node.created_at,
+                            node.updated_at,
+                        )
+                        for node in nodes
+                    ],
+                )
+
+    def list_document_nodes(self, doc_id: str) -> list[DocumentNode]:
+        return [
+            DocumentNode(**row)
+            for row in self._fetch_all(
+                "SELECT * FROM document_nodes WHERE doc_id = ? ORDER BY start_block_index, end_block_index, node_id",
+                (doc_id,),
+            )
+        ]
+
+    def get_document_node(self, node_id: str) -> DocumentNode | None:
+        row = self._fetch_one("SELECT * FROM document_nodes WHERE node_id = ?", (node_id,))
+        return DocumentNode(**row) if row else None
+
+    def replace_document_references(self, doc_id: str, references: Sequence[DocumentReference]) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM document_references WHERE doc_id = ?", (doc_id,))
+            if references:
+                conn.executemany(
+                    """
+                    INSERT INTO document_references (
+                        reference_id, doc_id, source_node_id, target_node_id, source_block_id,
+                        reference_text, reference_type, target_hint, confidence, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            reference.reference_id,
+                            reference.doc_id,
+                            reference.source_node_id,
+                            reference.target_node_id,
+                            reference.source_block_id,
+                            reference.reference_text,
+                            reference.reference_type,
+                            reference.target_hint,
+                            reference.confidence,
+                            reference.created_at,
+                        )
+                        for reference in references
+                    ],
+                )
+
+    def list_document_references(self, doc_id: str) -> list[DocumentReference]:
+        return [
+            DocumentReference(**row)
+            for row in self._fetch_all(
+                "SELECT * FROM document_references WHERE doc_id = ? ORDER BY source_block_id, reference_id",
+                (doc_id,),
+            )
+        ]
+
     def insert_embeddings(self, embeddings: Sequence[EmbeddingRecord]) -> None:
         self._executemany(
             """
@@ -623,9 +751,10 @@ class SQLiteStageRepository:
                 event_time, event_time_precision, event_time_source, publish_time, ingestion_time, version,
                 source_doc_id, source_block_id, source_chunk_id,
                 candidate_status, filing_type, source_page, source_text, source_table_cell_json,
-                extraction_method, reason, prompt_version, llm_model, llm_response_json, input_context_hash,
+                extraction_method, reason, node_id, section_path_json, retrieval_path_json,
+                prompt_version, llm_model, llm_response_json, input_context_hash,
                 confidence, extractor_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -653,6 +782,9 @@ class SQLiteStageRepository:
                     candidate.source_table_cell_json,
                     candidate.extraction_method,
                     candidate.reason,
+                    candidate.node_id,
+                    candidate.section_path_json,
+                    candidate.retrieval_path_json,
                     candidate.prompt_version,
                     candidate.llm_model,
                     candidate.llm_response_json,
@@ -671,9 +803,10 @@ class SQLiteStageRepository:
                 candidate_id, entity_id, entity, event_type, description, event_time, event_time_precision, event_time_source, publish_time,
                 ingestion_time, version, source_doc_id, source_block_id,
                 source_chunk_id, candidate_status, filing_type, source_page, source_text, source_table_cell_json,
-                extraction_method, reason, prompt_version, llm_model, llm_response_json, input_context_hash,
+                extraction_method, reason, node_id, section_path_json, retrieval_path_json,
+                prompt_version, llm_model, llm_response_json, input_context_hash,
                 confidence, extractor_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -698,6 +831,9 @@ class SQLiteStageRepository:
                     candidate.source_table_cell_json,
                     candidate.extraction_method,
                     candidate.reason,
+                    candidate.node_id,
+                    candidate.section_path_json,
+                    candidate.retrieval_path_json,
                     candidate.prompt_version,
                     candidate.llm_model,
                     candidate.llm_response_json,

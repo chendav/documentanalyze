@@ -127,6 +127,8 @@ class ReviewFinalizer:
             source_chunk_id=payload.get("source_chunk_id"),
             source_page=self._int_or_none(payload.get("source_page")),
             source_text=payload.get("source_text"),
+            node_id=payload.get("node_id"),
+            retrieval_path_json=payload.get("retrieval_path_json"),
             ingestion_time=now,
             created_at=now,
             version=int(payload.get("version") or 1),

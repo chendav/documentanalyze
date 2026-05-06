@@ -757,6 +757,10 @@ def render_review_tab(st) -> None:
         ) if candidates else None
         if selected:
             st.session_state["review_selected_block_id"] = selected.get("source_block_id")
+            if selected.get("source_section_path"):
+                st.markdown(f"**Source section:** `{selected['source_section_path']}`")
+            if selected.get("retrieval_path"):
+                st.caption(str(selected.get("retrieval_path", {}).get("reason") or ""))
             st.json(selected)
             if review_task_id:
                 a1, a2, a3, a4 = st.columns(4)

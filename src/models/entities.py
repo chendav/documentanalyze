@@ -73,6 +73,9 @@ class CandidateBase(BaseModel):
     source_table_cell_json: str | None = None
     extraction_method: str | None = None
     reason: str | None = None
+    node_id: str | None = None
+    section_path_json: str | None = None
+    retrieval_path_json: str | None = None
     prompt_version: str | None = None
     llm_model: str | None = None
     llm_response_json: str | None = None
@@ -158,9 +161,43 @@ class FinalizationLineage(BaseModel):
     source_chunk_id: str | None = None
     source_page: int | None = None
     source_text: str | None = None
+    node_id: str | None = None
+    retrieval_path_json: str | None = None
     ingestion_time: str
     created_at: str | None = None
     version: int = 1
+
+
+class DocumentNode(BaseModel):
+    node_id: str
+    doc_id: str
+    parent_node_id: str | None = None
+    title: str
+    summary: str | None = None
+    section_path_json: str
+    start_block_id: str
+    end_block_id: str
+    start_block_index: int
+    end_block_index: int
+    start_page: int | None = None
+    end_page: int | None = None
+    node_type: str
+    selection_reason: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class DocumentReference(BaseModel):
+    reference_id: str
+    doc_id: str
+    source_node_id: str | None = None
+    target_node_id: str | None = None
+    source_block_id: str
+    reference_text: str
+    reference_type: str
+    target_hint: str | None = None
+    confidence: float = 0.0
+    created_at: str
 
 
 class ReviewTask(BaseModel):

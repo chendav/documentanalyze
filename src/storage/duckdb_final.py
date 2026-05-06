@@ -99,6 +99,8 @@ class DuckDBFinalRepository:
             conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS doc_id VARCHAR")
             conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS source_page INTEGER")
             conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS source_text VARCHAR")
+            conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS node_id VARCHAR")
+            conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS retrieval_path_json VARCHAR")
             conn.execute("ALTER TABLE finalization_lineage ADD COLUMN IF NOT EXISTS created_at VARCHAR")
 
     def insert_financial_facts(self, records: Sequence[FinancialFact]) -> None:
@@ -207,6 +209,8 @@ class DuckDBFinalRepository:
                 record.source_chunk_id,
                 record.source_page,
                 record.source_text,
+                record.node_id,
+                record.retrieval_path_json,
                 record.ingestion_time,
                 record.created_at,
                 record.version,
@@ -219,8 +223,9 @@ class DuckDBFinalRepository:
                 INSERT INTO finalization_lineage (
                     lineage_id, final_table, final_record_type, final_record_id, candidate_id,
                     review_action_id, doc_id, source_doc_id, source_block_id, source_chunk_id,
-                    source_page, source_text, ingestion_time, created_at, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_page, source_text, node_id, retrieval_path_json,
+                    ingestion_time, created_at, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )

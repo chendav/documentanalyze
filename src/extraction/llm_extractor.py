@@ -25,6 +25,7 @@ class LLMCandidateExtractor:
         block: Block,
         memory_context: dict[str, Any],
         allowed_metric_codes: list[str],
+        block_context: dict[str, Any] | None = None,
     ) -> tuple[list[FinancialFactCandidate], list[EventCandidate]]:
         if not self.llm_client.configured:
             return [], []
@@ -34,6 +35,7 @@ class LLMCandidateExtractor:
             "block": block_payload,
             "memory_context": memory_context,
             "allowed_metric_codes": allowed_metric_codes,
+            "retrieval_context": block_context or {},
         }
         input_hash = sha256_text(dump_json(llm_input))
         system_prompt = self._load_prompt("financial_fact_extraction.md") + "\n\n" + self._load_prompt("event_extraction.md")
@@ -46,12 +48,12 @@ class LLMCandidateExtractor:
         payload = self._loads_strict(response.content)
         response_json = dump_json(payload)
         facts = [
-            self._fact_candidate(item, doc_metadata, block, response.model, response_json, input_hash)
+            self._fact_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context)
             for item in payload.get("financial_facts", [])
             if isinstance(item, dict)
         ]
         events = [
-            self._event_candidate(item, doc_metadata, block, response.model, response_json, input_hash)
+            self._event_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context)
             for item in payload.get("events", [])
             if isinstance(item, dict)
         ]
@@ -65,6 +67,7 @@ class LLMCandidateExtractor:
         llm_model: str,
         response_json: str,
         input_hash: str,
+        block_context: dict[str, Any] | None,
     ) -> FinancialFactCandidate:
         now = utc_now_iso()
         return FinancialFactCandidate(
@@ -93,6 +96,9 @@ class LLMCandidateExtractor:
             else None,
             extraction_method="memory_assisted_llm",
             reason=item.get("reason"),
+            node_id=str(block_context.get("node_id")) if block_context and block_context.get("node_id") else None,
+            section_path_json=str(block_context.get("section_path_json")) if block_context and block_context.get("section_path_json") else None,
+            retrieval_path_json=str(block_context.get("retrieval_path_json")) if block_context and block_context.get("retrieval_path_json") else None,
             prompt_version=PROMPT_VERSION,
             llm_model=llm_model,
             llm_response_json=response_json,
@@ -109,6 +115,7 @@ class LLMCandidateExtractor:
         llm_model: str,
         response_json: str,
         input_hash: str,
+        block_context: dict[str, Any] | None,
     ) -> EventCandidate:
         now = utc_now_iso()
         return EventCandidate(
@@ -131,6 +138,9 @@ class LLMCandidateExtractor:
             source_text=item.get("source_text") or block.raw_content,
             extraction_method="llm",
             reason=item.get("reason"),
+            node_id=str(block_context.get("node_id")) if block_context and block_context.get("node_id") else None,
+            section_path_json=str(block_context.get("section_path_json")) if block_context and block_context.get("section_path_json") else None,
+            retrieval_path_json=str(block_context.get("retrieval_path_json")) if block_context and block_context.get("retrieval_path_json") else None,
             prompt_version=PROMPT_VERSION,
             llm_model=llm_model,
             llm_response_json=response_json,

@@ -114,6 +114,8 @@ def get_document_layers(doc_id: str, page_size: int = 50, page_number: int = 1) 
     chunks = [_to_jsonable(row) for row in runtime.stage_repo.list_chunks(doc_id)]
     fact_candidates = [_to_jsonable(row) for row in runtime.stage_repo.list_financial_fact_candidates(doc_id)]
     event_candidates = [_to_jsonable(row) for row in runtime.stage_repo.list_event_candidates(doc_id)]
+    document_nodes = [_to_jsonable(row) for row in runtime.stage_repo.list_document_nodes(doc_id)]
+    document_references = [_to_jsonable(row) for row in runtime.stage_repo.list_document_references(doc_id)]
     financial_facts = [_to_jsonable(row) for row in runtime.final_repo.list_financial_facts(doc_id)]
     events = [_to_jsonable(row) for row in runtime.final_repo.list_events(doc_id)]
     lineage = [_to_jsonable(row) for row in runtime.final_repo.list_lineage(doc_id)]
@@ -123,6 +125,8 @@ def get_document_layers(doc_id: str, page_size: int = 50, page_number: int = 1) 
         "chunks": _paginate(chunks, page_size, page_number),
         "financial_fact_candidates": _paginate(fact_candidates, page_size, page_number),
         "event_candidates": _paginate(event_candidates, page_size, page_number),
+        "document_nodes": _paginate(document_nodes, page_size, page_number),
+        "document_references": _paginate(document_references, page_size, page_number),
         "financial_facts": _paginate(financial_facts, page_size, page_number),
         "events": _paginate(events, page_size, page_number),
         "finalization_lineage": _paginate(lineage, page_size, page_number),
@@ -139,9 +143,34 @@ def get_review_workspace(doc_id: str) -> dict[str, Any]:
     return {
         "document": _to_jsonable(document),
         "blocks": [_to_jsonable(block) for block in runtime.stage_repo.list_blocks(doc_id)],
-        "candidates": runtime.stage_repo.list_candidates(doc_id=doc_id),
+        "nodes": [_to_jsonable(node) for node in runtime.stage_repo.list_document_nodes(doc_id)],
+        "references": [_to_jsonable(reference) for reference in runtime.stage_repo.list_document_references(doc_id)],
+        "candidates": _enrich_candidates_with_nodes(
+            runtime.stage_repo.list_candidates(doc_id=doc_id),
+            runtime.stage_repo.list_document_nodes(doc_id),
+        ),
         "review_tasks": tasks,
     }
+
+
+def _enrich_candidates_with_nodes(candidates: list[dict[str, Any]], nodes: list[Any]) -> list[dict[str, Any]]:
+    node_map = {node.node_id: _to_jsonable(node) for node in nodes}
+    for candidate in candidates:
+        node = node_map.get(candidate.get("node_id"))
+        if not node:
+            continue
+        try:
+            section_path = load_json(node.get("section_path_json")) or []
+        except Exception:
+            section_path = []
+        candidate["source_section_path"] = " > ".join(str(part) for part in section_path if part)
+        candidate["node_selection_reason"] = node.get("selection_reason")
+        if candidate.get("retrieval_path_json"):
+            try:
+                candidate["retrieval_path"] = load_json(candidate.get("retrieval_path_json"))
+            except Exception:
+                candidate["retrieval_path"] = None
+    return candidates
 
 
 def create_review_task(doc_id: str, reviewer: str | None = None) -> dict[str, Any]:

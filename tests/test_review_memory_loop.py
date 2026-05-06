@@ -85,6 +85,11 @@ def test_fastapi_document_review_memory_endpoints(tmp_path, monkeypatch):
     client = TestClient(create_app())
     doc_response = client.get(f"/api/documents/{result.document.doc_id}")
     assert doc_response.status_code == 200
+    nodes_response = client.get(f"/api/documents/{result.document.doc_id}/nodes")
+    assert nodes_response.status_code == 200
+    assert nodes_response.json()
+    references_response = client.get(f"/api/documents/{result.document.doc_id}/references")
+    assert references_response.status_code == 200
     candidates_response = client.get(f"/api/documents/{result.document.doc_id}/candidates")
     assert candidates_response.status_code == 200
     candidate_id = candidates_response.json()[0]["candidate_id"]

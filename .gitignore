@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.mypy_cache/
+.coverage
+htmlcov/
+
+.venv/
+venv/
+*.egg-info/
+
+.env
+.codex-tmp/
+
+data/
+
+samples/*.pdf
+samples/*.docx
+samples/mineru-output/
+
+*.duckdb
+*.sqlite
+
+新建 Text Document.txt
