@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from src.llm import LLMClient
 from src.models import Block, EventCandidate, FinancialFactCandidate
-from src.utils import dump_json, make_id, sha256_text, utc_now_iso
+from src.utils import dump_json, make_id, normalize_datetime, sha256_text, utc_now_iso
 
 
 PROMPT_VERSION = "disclosure-llm-extraction-v1"
@@ -47,16 +48,22 @@ class LLMCandidateExtractor:
         )
         payload = self._loads_strict(response.content)
         response_json = dump_json(payload)
-        facts = [
-            self._fact_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context)
-            for item in payload.get("financial_facts", [])
-            if isinstance(item, dict)
-        ]
-        events = [
-            self._event_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context)
-            for item in payload.get("events", [])
-            if isinstance(item, dict)
-        ]
+        facts: list[FinancialFactCandidate] = []
+        for item in payload.get("financial_facts", []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                facts.append(self._fact_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context))
+            except (KeyError, TypeError, ValueError):
+                continue
+        events: list[EventCandidate] = []
+        for item in payload.get("events", []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                events.append(self._event_candidate(item, doc_metadata, block, response.model, response_json, input_hash, block_context))
+            except (TypeError, ValueError):
+                continue
         return facts, events
 
     def _fact_candidate(
@@ -76,10 +83,10 @@ class LLMCandidateExtractor:
             entity=item.get("entity_label") or item.get("entity") or doc_metadata.get("entity_hint"),
             metric=item.get("raw_metric_label") or item.get("metric") or item.get("metric_code_guess") or "unknown",
             metric_code=item.get("metric_code_guess") or item.get("metric_code"),
-            value=float(item["value"]),
-            unit=item.get("unit"),
+            value=self._coerce_value(item),
+            unit=item.get("unit") or item.get("raw_unit"),
             period=item.get("period_label") or item.get("period"),
-            event_time=item.get("event_time"),
+            event_time=self._coerce_event_time(item.get("event_time")),
             event_time_precision=item.get("event_time_precision"),
             publish_time=item.get("publish_time") or doc_metadata.get("publish_time"),
             ingestion_time=block.ingestion_time or now,
@@ -124,7 +131,7 @@ class LLMCandidateExtractor:
             entity=item.get("entity_label") or item.get("entity") or doc_metadata.get("entity_hint"),
             event_type=item.get("event_type") or "other",
             description=item.get("details") or item.get("summary") or "",
-            event_time=item.get("event_time"),
+            event_time=self._coerce_event_time(item.get("event_time")),
             event_time_precision=item.get("event_time_precision"),
             publish_time=item.get("publish_time") or doc_metadata.get("publish_time"),
             ingestion_time=block.ingestion_time or now,
@@ -166,6 +173,28 @@ class LLMCandidateExtractor:
             "text": text,
             "table_json": table_json,
         }
+
+    def _coerce_value(self, item: dict[str, Any]) -> float:
+        value = item.get("value", item.get("raw_value"))
+        if value is None:
+            raise ValueError("LLM financial fact is missing value/raw_value")
+        if isinstance(value, int | float):
+            return float(value)
+        text = str(value).strip()
+        negative = text.startswith("(") and text.endswith(")")
+        match = re.search(r"-?\d+(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?", text)
+        if not match:
+            raise ValueError(f"LLM financial fact value is not numeric: {value}")
+        number = float(match.group(0).replace(",", ""))
+        return -abs(number) if negative else number
+
+    def _coerce_event_time(self, value: Any) -> str | None:
+        if value in (None, ""):
+            return None
+        try:
+            return normalize_datetime(str(value))
+        except (TypeError, ValueError):
+            return None
 
     def _load_prompt(self, name: str) -> str:
         return (self.prompt_dir / name).read_text(encoding="utf-8")

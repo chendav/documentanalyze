@@ -28,9 +28,10 @@ python -m src.cli.show_doc <doc_id>
 
 ## LLM Provider
 
-LLM is disabled by default. To enable OpenAI through env vars:
+LLM participation is on by default. If `OPENAI_API_KEY` is not set, the client safely disables itself and the deterministic rule pipeline still runs. To use OpenAI through env vars:
 
 ```bash
+set ENABLE_LLM=true
 set LLM_PROVIDER=openai
 set LLM_MODEL=gpt-4o-mini
 set OPENAI_API_KEY=your_key

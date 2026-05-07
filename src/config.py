@@ -20,13 +20,13 @@ class Settings:
     extractor_version: str
     embedding_model: str
     vector_dim: int
-    llm_provider: str = "none"
+    llm_provider: str = "openai"
     llm_model: str = "gpt-4o-mini"
     openai_api_key: str | None = None
     llm_base_url: str | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
-    enable_llm: bool = False
+    enable_llm: bool = True
     registry_suggestions_enabled: bool = True
     registry_suggestion_limit: int = 20
     registry_auto_apply: bool = False
@@ -50,13 +50,13 @@ def load_settings() -> Settings:
     extractor_version = os.getenv("EXTRACTOR_VERSION", "m1-extractor-v1")
     embedding_model = os.getenv("EMBEDDING_MODEL", "mock-embedding-v1")
     vector_dim = int(os.getenv("VECTOR_DIM", "8"))
-    llm_provider = os.getenv("LLM_PROVIDER", "none")
+    llm_provider = os.getenv("LLM_PROVIDER", "openai")
     llm_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
     openai_api_key = os.getenv("OPENAI_API_KEY")
     llm_base_url = os.getenv("LLM_BASE_URL")
     llm_temperature = float(os.getenv("LLM_TEMPERATURE", "0"))
     llm_timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
-    enable_llm = os.getenv("ENABLE_LLM", "false").lower() in {"1", "true", "yes", "on"}
+    enable_llm = os.getenv("ENABLE_LLM", "true").lower() in {"1", "true", "yes", "on"}
     registry_suggestions_enabled = os.getenv("REGISTRY_SUGGESTIONS_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
     registry_suggestion_limit = int(os.getenv("REGISTRY_SUGGESTION_LIMIT", "20"))
     registry_auto_apply = os.getenv("REGISTRY_AUTO_APPLY", "false").lower() in {"1", "true", "yes", "on"}
