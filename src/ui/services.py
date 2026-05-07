@@ -1,16 +1,16 @@
 from __future__ import annotations
 
-import tempfile
 from collections import Counter
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from src.benchmarking import build_benchmark_delta, get_benchmark_run_details, list_benchmark_history
 from src.metrics import metric_codes_for_tier
 from src.pipeline import build_runtime, initialize_storage, run_pipeline
-from src.utils import load_json, make_id
+from src.utils import load_json, make_id, slugify_name
 
 
 def get_runtime():
@@ -33,10 +33,12 @@ def get_system_info() -> dict[str, str]:
 
 
 def save_uploaded_file(name: str, content: bytes) -> str:
-    suffix = Path(name).suffix
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix, prefix="ui_upload_") as handle:
-        handle.write(content)
-        return handle.name
+    upload_dir = Path(".codex-tmp") / "uploads" / uuid4().hex[:12]
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = slugify_name(Path(name).name)
+    target = upload_dir / safe_name
+    target.write_bytes(content)
+    return str(target)
 
 
 def run_ingest(path: str, publish_time: str | None = None, source_type: str | None = None) -> dict[str, Any]:

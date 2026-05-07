@@ -21,6 +21,16 @@ def test_ui_modules_import(monkeypatch, tmp_path):
     importlib.import_module("src.ui.app")
 
 
+def test_save_uploaded_file_preserves_original_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    saved_path = Path(services.save_uploaded_file("NVIDIA-2025-Annual-Report.pdf", b"pdf-bytes"))
+
+    assert saved_path.name == "NVIDIA-2025-Annual-Report.pdf"
+    assert saved_path.read_bytes() == b"pdf-bytes"
+    assert ".codex-tmp" in saved_path.parts
+
+
 def test_ui_get_runtime_and_document_layers(monkeypatch, tmp_path):
     _configure_env(monkeypatch, tmp_path)
     sample_path = tmp_path / "note.txt"
