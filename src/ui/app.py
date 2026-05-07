@@ -144,6 +144,85 @@ def _format_option(row: dict[str, Any], *, label_key: str = "alias") -> str:
     return f"{primary}{suffix}"
 
 
+def _current_doc_id(st) -> str:
+    return str(st.session_state.get("last_doc_id") or "").strip()
+
+
+def _current_entity_id(st) -> str:
+    return str(st.session_state.get("last_entity_id") or "").strip()
+
+
+def _require_current_doc_id(st) -> str:
+    doc_id = _current_doc_id(st)
+    if not doc_id:
+        raise ValueError("No active document. Process a file first.")
+    return doc_id
+
+
+def _render_current_context(st, *, require_doc: bool = True) -> str:
+    doc_id = _current_doc_id(st)
+    entity_id = _current_entity_id(st)
+    _render_summary_box(
+        st,
+        "Current task context",
+        {
+            "doc_id": doc_id or "not selected",
+            "entity_id": entity_id or "auto after ingest/review",
+        },
+    )
+    if require_doc and not doc_id:
+        st.info("Process a file first. This page will use the latest document automatically.")
+    return doc_id
+
+
+def _infer_entity_id_from_ingest_result(result: dict[str, Any] | None) -> str | None:
+    if not result:
+        return None
+    raw = result.get("raw") or {}
+    for collection_name in ("fact_candidates", "event_candidates", "validated_fact_candidates", "validated_event_candidates"):
+        for row in raw.get(collection_name) or []:
+            entity_id = row.get("entity_id") or row.get("entity_id_guess")
+            if entity_id:
+                return str(entity_id)
+    for collection_name in ("financial_facts", "events"):
+        for row in raw.get(collection_name) or []:
+            entity_id = row.get("entity_id")
+            if entity_id:
+                return str(entity_id)
+    return None
+
+
+def _active_review_task_id(st, tasks: list[dict[str, Any]]) -> str:
+    session_task = st.session_state.get("review_task") or {}
+    session_task_id = session_task.get("review_task_id")
+    if session_task_id:
+        return str(session_task_id)
+    for task in tasks:
+        if task.get("status") != "completed":
+            return str(task.get("review_task_id") or "")
+    return str((tasks[0] if tasks else {}).get("review_task_id") or "")
+
+
+def _default_add_candidate_payload(st, workspace: dict[str, Any], selected: dict[str, Any] | None) -> str:
+    document = workspace.get("document") or {}
+    blocks = workspace.get("blocks") or []
+    source_block_id = (selected or {}).get("source_block_id") or (blocks[0].get("block_id") if blocks else "")
+    payload = {
+        "candidate_type": "financial_fact",
+        "doc_id": document.get("doc_id") or _current_doc_id(st),
+        "source_doc_id": document.get("doc_id") or _current_doc_id(st),
+        "entity_id": (selected or {}).get("entity_id") or _current_entity_id(st) or None,
+        "filing_type": document.get("filing_type"),
+        "metric_code": "revenue",
+        "metric": "Net sales",
+        "raw_metric_label": "Net sales",
+        "value": 0,
+        "unit": None,
+        "source_block_id": source_block_id,
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
 def _execute_ingest(st, *, file_path: str, uploaded, publish_time: str, source_type: str) -> dict[str, Any] | None:
     try:
         ingest_path = file_path.strip()
@@ -158,8 +237,13 @@ def _execute_ingest(st, *, file_path: str, uploaded, publish_time: str, source_t
             source_type=source_type.strip() or None,
         )
         st.session_state["last_doc_id"] = result["doc_id"]
+        entity_id = _infer_entity_id_from_ingest_result(result)
+        if entity_id:
+            st.session_state["last_entity_id"] = entity_id
         st.session_state["last_ingest_path"] = ingest_path
         st.session_state["last_ingest_result"] = result
+        st.session_state.pop("review_workspace", None)
+        st.session_state.pop("review_task", None)
         return result
     except Exception as exc:  # pragma: no cover
         st.error(str(exc))
@@ -282,7 +366,8 @@ def render_ingest_tab(st) -> None:
 def render_document_workbench_tab(st) -> None:
     st.subheader("查看本次处理结果")
     st.markdown("<div class='action-box'>", unsafe_allow_html=True)
-    doc_id = st.text_input("doc_id", value=st.session_state.get("last_doc_id", ""), key="doc_workbench_doc_id")
+    _render_current_context(st)
+    doc_id = _current_doc_id(st)
     page_size = st.number_input("page_size", min_value=10, max_value=500, value=50, step=10, key="doc_workbench_page_size")
     page_number = st.number_input("page_number", min_value=1, max_value=10000, value=1, step=1, key="doc_workbench_page_number")
     executed, payload = _run_action_button(
@@ -291,11 +376,10 @@ def render_document_workbench_tab(st) -> None:
         processing_label="正在加载",
         key="load_doc_workbench_btn",
         pending_message="正在加载文档处理结果",
-        action=lambda: services.get_document_workbench(doc_id, page_size=int(page_size), page_number=int(page_number)),
+        action=lambda: services.get_document_workbench(_require_current_doc_id(st), page_size=int(page_size), page_number=int(page_number)),
         button_type="primary",
     )
     if executed:
-        st.session_state["last_doc_id"] = doc_id
         st.session_state["document_workbench"] = payload
         st.success(f"已加载 {doc_id}。")
     st.markdown("</div>", unsafe_allow_html=True)
@@ -365,11 +449,14 @@ def render_document_workbench_tab(st) -> None:
 def render_facts_query_tab(st) -> None:
     st.subheader("查看最终事实")
     st.markdown("<div class='action-box'>", unsafe_allow_html=True)
-    entity_id = st.text_input("entity_id", value="", key="facts_query_entity_id")
-    metric_code = st.text_input("metric_code", value="", key="facts_query_metric_code")
-    metric_tier = st.selectbox("metric_tier", ["", "core", "extended", "display_only"], index=0, key="facts_query_metric_tier")
-    doc_id = st.text_input("doc_id", value=st.session_state.get("last_doc_id", ""), key="facts_query_doc_id")
+    doc_id = _render_current_context(st, require_doc=False)
+    with st.expander("Advanced filters", expanded=False):
+        use_current_doc = st.checkbox("Limit to current document", value=bool(doc_id), key="facts_query_use_current_doc")
+        entity_id = st.text_input("entity_id override", value=_current_entity_id(st), key="facts_query_entity_id")
+        metric_code = st.text_input("metric_code", value="", key="facts_query_metric_code")
+        metric_tier = st.selectbox("metric_tier", ["", "core", "extended", "display_only"], index=0, key="facts_query_metric_tier")
     limit = st.number_input("limit", min_value=1, max_value=5000, value=100, step=50, key="facts_query_limit")
+    doc_filter = doc_id if use_current_doc and doc_id else None
     executed, rows = _run_action_button(
         st,
         label="查询 facts",
@@ -380,7 +467,7 @@ def render_facts_query_tab(st) -> None:
             entity_id=entity_id or None,
             metric_code=metric_code or None,
             metric_tier=metric_tier or None,
-            doc_id=doc_id or None,
+            doc_id=doc_filter,
             limit=int(limit),
         ),
         button_type="primary",
@@ -391,7 +478,7 @@ def render_facts_query_tab(st) -> None:
                 "entity_id": entity_id or None,
                 "metric_code": metric_code or None,
                 "metric_tier": metric_tier or None,
-                "doc_id": doc_id or None,
+                "doc_id": doc_filter,
                 "limit": int(limit),
             },
             "rows": rows,
@@ -409,20 +496,18 @@ def render_facts_query_tab(st) -> None:
 def render_time_quality_tab(st) -> None:
     st.subheader("查看时间 / 质量问题")
     st.markdown("<div class='action-box'>", unsafe_allow_html=True)
-    doc_id = st.text_input("doc_id", value=st.session_state.get("last_doc_id", ""), key="time_quality_doc_id")
+    _render_current_context(st, require_doc=False)
     executed, payload = _run_action_button(
         st,
         label="查看时间统计",
         processing_label="正在统计",
         key="load_time_quality_btn",
         pending_message="正在加载时间与质量统计",
-        action=lambda: services.get_time_quality(doc_id=doc_id or None, include_unresolved_breakdown=True),
+        action=lambda: services.get_time_quality(doc_id=_current_doc_id(st) or None, include_unresolved_breakdown=True),
         button_type="primary",
     )
     if executed:
         st.session_state["time_quality_result"] = payload
-        if doc_id:
-            st.session_state["last_doc_id"] = doc_id
         st.success("时间统计已加载。")
     st.markdown("</div>", unsafe_allow_html=True)
     payload = st.session_state.get("time_quality_result")
@@ -472,7 +557,10 @@ def render_registry_tab(st) -> None:
     st.subheader("处理 Registry 建议")
     st.markdown("<div class='action-box'>", unsafe_allow_html=True)
     st.markdown("### A. Entity / Metric Suggestions")
-    suggestions_doc_id = st.text_input("source_doc_id", value=st.session_state.get("last_doc_id", ""), key="registry_suggestions_doc_id")
+    suggestions_doc_id = _render_current_context(st, require_doc=False)
+    with st.expander("Advanced scope", expanded=False):
+        registry_use_current_doc = st.checkbox("Limit suggestions to current document", value=bool(suggestions_doc_id), key="registry_use_current_doc")
+    suggestions_doc_filter = suggestions_doc_id if registry_use_current_doc and suggestions_doc_id else None
     executed, payload = _run_action_button(
         st,
         label="加载建议",
@@ -480,15 +568,13 @@ def render_registry_tab(st) -> None:
         key="load_registry_suggestions_btn",
         pending_message="正在加载 registry 建议",
         action=lambda: {
-            "entity_suggestions": services.list_entity_suggestions(source_doc_id=suggestions_doc_id or None),
-            "metric_suggestions": services.list_metric_suggestions(source_doc_id=suggestions_doc_id or None),
+            "entity_suggestions": services.list_entity_suggestions(source_doc_id=suggestions_doc_filter),
+            "metric_suggestions": services.list_metric_suggestions(source_doc_id=suggestions_doc_filter),
         },
         button_type="primary",
     )
     if executed:
         st.session_state["registry_suggestions_result"] = payload
-        if suggestions_doc_id:
-            st.session_state["last_doc_id"] = suggestions_doc_id
         st.success("Registry 建议已加载。")
     st.markdown("</div>", unsafe_allow_html=True)
     suggestion_result = st.session_state.get("registry_suggestions_result")
@@ -594,7 +680,10 @@ def render_structure_patterns_tab(st) -> None:
     pattern_type = st.selectbox("pattern_type", ["all", "period_anchor_pattern", "header_shape_pattern", "table_semantic_pattern"], index=0, key="pattern_overview_type")
     min_confidence = st.number_input("min_confidence", min_value=0.0, max_value=1.0, value=0.9, step=0.01, key="pattern_overview_confidence")
     min_frequency = st.number_input("min_frequency", min_value=1, max_value=1000, value=2, step=1, key="pattern_overview_frequency")
-    source_doc_id = st.text_input("source_doc_id", value=st.session_state.get("last_doc_id", ""), key="pattern_overview_doc_id")
+    source_doc_id = _render_current_context(st, require_doc=False)
+    with st.expander("Advanced scope", expanded=False):
+        pattern_use_current_doc = st.checkbox("Limit patterns to current document", value=bool(source_doc_id), key="pattern_use_current_doc")
+    source_doc_filter = source_doc_id if pattern_use_current_doc and source_doc_id else None
     executed, payload = _run_action_button(
         st,
         label="加载 pattern review queue",
@@ -605,14 +694,12 @@ def render_structure_patterns_tab(st) -> None:
             pattern_type=pattern_type,
             min_confidence=float(min_confidence),
             min_frequency=int(min_frequency),
-            source_doc_id=source_doc_id or None,
+            source_doc_id=source_doc_filter,
         ),
         button_type="primary",
     )
     if executed:
         st.session_state["pattern_overview_result"] = payload
-        if source_doc_id:
-            st.session_state["last_doc_id"] = source_doc_id
         st.success("Structure pattern 概览已加载。")
     st.markdown("</div>", unsafe_allow_html=True)
     payload = st.session_state.get("pattern_overview_result")
@@ -696,7 +783,7 @@ def render_structure_patterns_tab(st) -> None:
 def render_review_tab(st) -> None:
     st.subheader("Human Review")
     st.markdown("<div class='action-box'>", unsafe_allow_html=True)
-    doc_id = st.text_input("review doc_id", value=st.session_state.get("last_doc_id", ""), key="review_doc_id")
+    doc_id = _render_current_context(st)
     reviewer = st.text_input("reviewer", value="", key="review_reviewer")
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -706,13 +793,12 @@ def render_review_tab(st) -> None:
             processing_label="Loading",
             key="load_review_workspace_btn",
             pending_message="Loading review workspace",
-            action=lambda: services.get_review_workspace(doc_id),
+            action=lambda: services.get_review_workspace(_require_current_doc_id(st)),
             button_type="primary",
             use_container_width=True,
         )
         if executed:
             st.session_state["review_workspace"] = payload
-            st.session_state["last_doc_id"] = doc_id
     with c2:
         executed, task = _run_action_button(
             st,
@@ -720,26 +806,37 @@ def render_review_tab(st) -> None:
             processing_label="Creating",
             key="create_review_task_btn",
             pending_message="Creating review task",
-            action=lambda: services.create_review_task(doc_id, reviewer=reviewer or None),
+            action=lambda: services.create_review_task(_require_current_doc_id(st), reviewer=reviewer or None),
             use_container_width=True,
         )
         if executed:
             st.session_state["review_task"] = task
+            st.session_state["review_workspace"] = services.get_review_workspace(_require_current_doc_id(st))
             st.success(f"review_task_id={task['review_task_id']}")
     st.markdown("</div>", unsafe_allow_html=True)
 
     workspace = st.session_state.get("review_workspace")
+    if _current_doc_id(st) and (not workspace or (workspace.get("document") or {}).get("doc_id") != _current_doc_id(st)):
+        workspace = services.get_review_workspace(_current_doc_id(st))
+        st.session_state["review_workspace"] = workspace
     if not workspace:
         st.info("Load a document to review candidates against source blocks.")
         return
 
     tasks = workspace.get("review_tasks") or []
     current_task = st.session_state.get("review_task") or (tasks[0] if tasks else None)
-    review_task_id = st.text_input(
-        "review_task_id",
-        value=(current_task or {}).get("review_task_id", ""),
-        key="active_review_task_id",
+    review_task_id = _active_review_task_id(st, tasks)
+    active_task = next((task for task in tasks if task.get("review_task_id") == review_task_id), current_task or {})
+    _render_summary_box(
+        st,
+        "Active review task",
+        {
+            "review_task_id": review_task_id or "not created",
+            "status": (active_task or {}).get("status") or "none",
+        },
     )
+    if not review_task_id:
+        st.info("Create a review task for the current document before confirming candidates.")
     blocks = workspace.get("blocks") or []
     candidates = workspace.get("candidates") or []
     block_map = {row.get("block_id"): row for row in blocks}
@@ -812,7 +909,7 @@ def render_review_tab(st) -> None:
         with st.expander("Add candidate", expanded=False):
             add_payload = st.text_area(
                 "candidate JSON",
-                value='{"candidate_type":"financial_fact","metric_code":"revenue","metric":"Net sales","value":0,"source_block_id":""}',
+                value=_default_add_candidate_payload(st, workspace, selected),
                 key="review_add_json",
                 height=120,
             )
